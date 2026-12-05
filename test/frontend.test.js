@@ -161,6 +161,7 @@ test("worked solution is gated to the ended-run result and explains every actual
     assert.ok(html.includes(`array[${r.mid}] = ${r.value}`));
     assert.match(html, /3 middle elements inspected/);
     assert.match(html, /Target 31 → index 5/);
+    assert.match(html, /class="table-wrap" tabindex="0" role="region"/);
   }
 });
 test("reflection provides exactly one recommendation and the required fresh-run control", () => {

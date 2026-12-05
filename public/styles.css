@@ -89,7 +89,8 @@ button:focus-visible,
 a:focus-visible,
 textarea:focus-visible,
 input:focus-visible,
-summary:focus-visible {
+summary:focus-visible,
+.table-wrap:focus-visible {
   outline: 3px solid #d27b20;
   outline-offset: 5px;
 }
