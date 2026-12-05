@@ -134,9 +134,9 @@ test("templates render immutable snapshots without changing learning state", () 
   assert.match(views.homeView(), /Start learning/);
 });
 
-async function request(app, url, headers = {}, method = "GET") {
+async function request(app, url, headers = {}, method = "GET", body) {
   return new Promise((resolve) => {
-    const req = { url, method, headers, socket: {} };
+    const req = { url, method, headers, body, socket: {} };
     const res = {
       headers: {},
       setHeader(k, v) {
@@ -173,6 +173,22 @@ test("all browser modules are served and conditional requests have empty bodies"
   }
 });
 
+test("static view sections return precomputed strings across renders", () => {
+  const first = createViews({ half: "left" });
+  const second = createViews({ half: "left", draft: "updated" });
+  assert.equal(first.homeView(), second.homeView());
+  assert.equal(first.problemCard(), second.problemCard());
+  assert.equal(first.conceptNotes(), second.conceptNotes());
+  assert.equal(
+    first.adaptiveVisual("boundaries"),
+    second.adaptiveVisual("boundaries"),
+  );
+  assert.notEqual(
+    createViews({ half: "left" }).conceptNotes(),
+    createViews({ half: "right" }).conceptNotes(),
+  );
+});
+
 test("resetting an existing session acquires once without a redundant pre-read", async () => {
   const store = new MemoryStore();
   let gets = 0;
@@ -189,58 +205,22 @@ test("resetting an existing session acquires once without a redundant pre-read",
   };
   const app = createApp({ store });
   try {
-    const first = await new Promise((resolve) => {
-      const req = {
-        url: "/api/run",
-        method: "POST",
-        headers: { host: "localhost", "content-type": "application/json" },
-        body: {},
-        socket: {},
-      };
-      const res = {
-        headers: {},
-        setHeader(k, v) {
-          this.headers[k.toLowerCase()] = v;
-        },
-        writeHead(status, values) {
-          this.status = status;
-          Object.entries(values).forEach(([k, v]) => this.setHeader(k, v));
-        },
-        end(bytes) {
-          resolve({ status: this.status, headers: this.headers, body: bytes });
-        },
-      };
-      app.emit("request", req, res);
-    });
+    const first = await request(
+      app,
+      "/api/run",
+      { host: "localhost", "content-type": "application/json" },
+      "POST",
+      {},
+    );
     assert.equal(first.status, 201);
     const cookie = first.headers["set-cookie"].split(";")[0];
-    const second = await new Promise((resolve) => {
-      const req = {
-        url: "/api/run",
-        method: "POST",
-        headers: {
-          host: "localhost",
-          "content-type": "application/json",
-          cookie,
-        },
-        body: {},
-        socket: {},
-      };
-      const res = {
-        headers: {},
-        setHeader(k, v) {
-          this.headers[k.toLowerCase()] = v;
-        },
-        writeHead(status, values) {
-          this.status = status;
-          Object.entries(values).forEach(([k, v]) => this.setHeader(k, v));
-        },
-        end(bytes) {
-          resolve({ status: this.status, headers: this.headers, body: bytes });
-        },
-      };
-      app.emit("request", req, res);
-    });
+    const second = await request(
+      app,
+      "/api/run",
+      { host: "localhost", "content-type": "application/json", cookie },
+      "POST",
+      {},
+    );
     assert.equal(second.status, 201);
     assert.equal(gets, 0);
     assert.equal(acquires, 1);

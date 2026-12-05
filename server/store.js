@@ -77,12 +77,10 @@ export class MemoryStore {
         409,
         "This request expired. Refresh to recover your progress.",
       );
-    this.sessions.set(id, {
-      state: clone(state),
-      token: null,
-      leaseUntil: 0,
-      expiresAt: current + SESSION_TTL_MS,
-    });
+    entry.state = clone(state);
+    entry.token = null;
+    entry.leaseUntil = 0;
+    entry.expiresAt = current + SESSION_TTL_MS;
   }
   async release(id, token, remove = false) {
     const entry = this.sessions.get(id);

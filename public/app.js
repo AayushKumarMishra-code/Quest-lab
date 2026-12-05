@@ -19,7 +19,10 @@ let view = "home",
   extensionDraft = "",
   recoveryAttempt = 0,
   recoveryTimer = null,
-  toastTimer = null;
+  toastTimer = null,
+  delegatedBound = false,
+  lastActionsHtml = "",
+  lastModalHtml = "";
 
 let health = { ready: false, status: "checking", model: "gemini-3.8-flash" };
 const active = () => !!run && !run.ended && run.turns > 0;
@@ -52,6 +55,14 @@ function statusBadgeHtml() {
   return `<span class="status-dot ${health.ready ? "online" : ""}"></span>${label}`;
 }
 
+function headerActionsHtml() {
+  const mapButton =
+    view !== "home"
+      ? `<button class="map-link" data-nav="path" ${active() ? 'disabled title="Complete this run before reviewing the map"' : ""}>${icon("back")} Course map</button>`
+      : "";
+  return `${mapButton}<button class="connection" id="status-button">${statusBadgeHtml()}</button>`;
+}
+
 function resolveFocusTarget(focused, focusId) {
   if (modal) return focusId === "recheck" ? $("#recheck") : $("#close-modal");
   if (focusId) return document.getElementById?.(focusId);
@@ -78,13 +89,32 @@ function app() {
 
   const templates = views();
   const render = templates[`${view}View`] || templates.homeView;
-  const mapButton =
-    view !== "home"
-      ? `<button class="map-link" data-nav="path" ${active() ? 'disabled title="Complete this run before reviewing the map"' : ""}>${icon("back")} Course map</button>`
-      : "";
-  $("#app").innerHTML =
-    `<header class="site-header" ${modal ? "inert" : ""}><a class="brand" href="/" aria-label="Quest Lab home"><span>${icon("spark")}</span>quest<span class="brand-light">lab</span></a><div class="header-actions">${mapButton}<button class="connection" id="status-button">${statusBadgeHtml()}</button></div></header><main id="main" ${modal ? "inert" : ""} tabindex="-1" class="page page-${view}">${render()}</main>${modal ? templates.setupModal() : ""}`;
-  bind();
+  const actionsHtml = headerActionsHtml();
+  const modalHtml = modal ? templates.setupModal() : "";
+
+  const mainEl = document.getElementById?.("main");
+  const headerEl = document.getElementById?.("site-header");
+  const modalRoot = document.getElementById?.("modal-root");
+  if (mainEl && headerEl && modalRoot) {
+    headerEl.inert = modal;
+    mainEl.inert = modal;
+    if (actionsHtml !== lastActionsHtml) {
+      headerEl.querySelector(".header-actions").innerHTML = actionsHtml;
+      lastActionsHtml = actionsHtml;
+    }
+    mainEl.className = `page page-${view}`;
+    mainEl.innerHTML = render();
+    if (modalHtml !== lastModalHtml) {
+      modalRoot.innerHTML = modalHtml;
+      lastModalHtml = modalHtml;
+    }
+  } else {
+    lastActionsHtml = actionsHtml;
+    lastModalHtml = modalHtml;
+    $("#app").innerHTML =
+      `<header class="site-header" id="site-header" ${modal ? "inert" : ""}><a class="brand" href="/" aria-label="Quest Lab home"><span>${icon("spark")}</span>quest<span class="brand-light">lab</span></a><div class="header-actions">${actionsHtml}</div></header><main id="main" ${modal ? "inert" : ""} tabindex="-1" class="page page-${view}">${render()}</main><div id="modal-root">${modalHtml}</div>`;
+  }
+  bindOnce();
   const target = resolveFocusTarget(focused, focusId);
   if (target && !target.disabled) {
     target.focus({ preventScroll: true });
@@ -286,6 +316,7 @@ async function resumePending() {
 function updateConnection() {
   const button = $("#status-button");
   if (button) button.innerHTML = statusBadgeHtml();
+  lastActionsHtml = headerActionsHtml();
   if (modal) app();
 }
 
@@ -314,104 +345,120 @@ function handleStageClick(stage) {
   } else openLesson();
 }
 
-function bind() {
-  $(".brand")?.addEventListener("click", (e) => {
+function handleDelegatedClick(e) {
+  const target = e.target;
+  if (!target?.closest) return;
+  if (target.classList?.contains("modal-backdrop")) {
+    closeModal();
+    return;
+  }
+  const brand = target.closest(".brand");
+  if (brand) {
     e.preventDefault();
     navigate("home");
-  });
-  $("#start-learning")?.addEventListener("click", () => {
-    if (active()) {
-      navigate("practice");
-      return;
-    }
+    return;
+  }
+  const btn = target.closest("button");
+  if (!btn) return;
+  if (btn.id === "start-learning") {
+    if (active()) return navigate("practice");
     if (run?.ended) {
       run = null;
       readDone = false;
     }
-    navigate("path");
-  });
-  document
-    .querySelectorAll("[data-nav]")
-    .forEach((b) => (b.onclick = () => navigate(b.dataset.nav)));
-  document
-    .querySelectorAll("[data-stage]")
-    .forEach(
-      (b) => (b.onclick = () => handleStageClick(Number(b.dataset.stage))),
-    );
-  document.querySelectorAll("[data-half]").forEach(
-    (b) =>
-      (b.onclick = () => {
-        half = b.dataset.half;
+    return navigate("path");
+  }
+  if (btn.dataset.nav) return navigate(btn.dataset.nav);
+  if (btn.dataset.stage !== undefined)
+    return handleStageClick(Number(btn.dataset.stage));
+  if (btn.dataset.half) {
+    half = btn.dataset.half;
+    return app();
+  }
+  if (btn.dataset.trace !== undefined) {
+    clearInterval(timer);
+    anim = Number(btn.dataset.trace);
+    return app();
+  }
+  switch (btn.id) {
+    case "show-solution":
+      return send("solution");
+    case "new-run":
+      return startRun();
+    case "review-concept":
+      return navigate("learn");
+    case "follow-next-step":
+      return followNextStep();
+    case "request-hint":
+      return askHint();
+    case "continue-attempt":
+      if (!busy) navigate("practice");
+      return;
+    case "play-trace":
+      clearInterval(timer);
+      anim = 0;
+      app();
+      timer = setInterval(() => {
+        anim++;
+        if (anim >= 2) {
+          anim = 2;
+          clearInterval(timer);
+        }
         app();
-      }),
-  );
-  const options = document.querySelectorAll(".mcq-option");
-  document.querySelectorAll('input[name="choice"]').forEach(
-    (r) =>
-      (r.onchange = () => {
-        choice = Number(r.value);
-        options.forEach((l) => l.classList.remove("chosen"));
-        r.closest("label").classList.add("chosen");
-      }),
-  );
-  $("#answer")?.addEventListener("input", (e) => {
-    draft = e.target.value;
-    $("#char-count").textContent = `${draft.length} / 6,000`;
+      }, 1800);
+      return;
+    case "status-button":
+      modal = true;
+      app();
+      $("#close-modal")?.focus();
+      return;
+    case "close-modal":
+      return closeModal();
+    case "recheck":
+      return checkHealth();
+  }
+}
+
+function bindOnce() {
+  if (delegatedBound) return;
+  const root = $("#app");
+  if (!root?.addEventListener) return;
+  delegatedBound = true;
+
+  root.addEventListener("click", handleDelegatedClick);
+  root.addEventListener("change", (e) => {
+    const r = e.target;
+    if (r?.name !== "choice") return;
+    choice = Number(r.value);
+    document
+      .querySelectorAll(".mcq-option")
+      .forEach((l) => l.classList.remove("chosen"));
+    r.closest("label")?.classList.add("chosen");
   });
-  $("#answer")?.addEventListener("keydown", (e) => {
-    if ((e.ctrlKey || e.metaKey) && e.key === "Enter") {
+  root.addEventListener("input", (e) => {
+    if (e.target?.id !== "answer") return;
+    draft = e.target.value;
+    const count = $("#char-count");
+    if (count) count.textContent = `${draft.length} / 6,000`;
+  });
+  root.addEventListener("keydown", (e) => {
+    if (
+      e.target?.id === "answer" &&
+      (e.ctrlKey || e.metaKey) &&
+      e.key === "Enter"
+    ) {
       e.preventDefault();
       send();
+      return;
     }
-  });
-  $("#answer-form")?.addEventListener("submit", (e) => {
-    e.preventDefault();
-    readDone = true;
-    send();
-  });
-  $("#show-solution")?.addEventListener("click", () => send("solution"));
-  $("#new-run")?.addEventListener("click", startRun);
-  $("#review-concept")?.addEventListener("click", () => navigate("learn"));
-  $("#follow-next-step")?.addEventListener("click", followNextStep);
-  $("#request-hint")?.addEventListener("click", askHint);
-  $("#continue-attempt")?.addEventListener("click", () => {
-    if (!busy) navigate("practice");
-  });
-  document.querySelectorAll("[data-trace]").forEach(
-    (b) =>
-      (b.onclick = () => {
-        clearInterval(timer);
-        anim = Number(b.dataset.trace);
-        app();
-      }),
-  );
-  $("#play-trace")?.addEventListener("click", () => {
-    clearInterval(timer);
-    anim = 0;
-    app();
-    timer = setInterval(() => {
-      anim++;
-      if (anim >= 2) {
-        anim = 2;
-        clearInterval(timer);
-      }
-      app();
-    }, 1800);
-  });
-  $("#status-button")?.addEventListener("click", () => {
-    modal = true;
-    app();
-    $("#close-modal")?.focus();
-  });
-  $("#close-modal")?.addEventListener("click", closeModal);
-  $("#recheck")?.addEventListener("click", checkHealth);
-  $(".modal-backdrop")?.addEventListener("click", (e) => {
-    if (e.target === e.currentTarget) closeModal();
-  });
-  $(".modal")?.addEventListener("keydown", (e) => {
-    if (e.key === "Escape") closeModal();
+    const modalEl = e.target?.closest?.(".modal");
+    if (!modalEl) return;
+    if (e.key === "Escape") {
+      closeModal();
+      return;
+    }
     if (e.key === "Tab") {
-      const els = [...$(".modal").querySelectorAll("button,a")],
+      const els = [...modalEl.querySelectorAll("button,a")],
         first = els[0],
         last = els.at(-1);
       if (e.shiftKey && document.activeElement === first) {
@@ -422,6 +469,12 @@ function bind() {
         first.focus();
       }
     }
+  });
+  root.addEventListener("submit", (e) => {
+    if (e.target?.id !== "answer-form") return;
+    e.preventDefault();
+    readDone = true;
+    send();
   });
 }
 

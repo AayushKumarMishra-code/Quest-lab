@@ -159,6 +159,59 @@ function recordHint(state, text, focus) {
   });
 }
 
+async function advanceTurnState(state, text, a, assessmentFailed) {
+  if (a.gap !== "none") state.lastGap = a.gap;
+  if (state.turns === 3) return finish(state, false, a);
+
+  const hintBudget = state.clarified ? 1 : 2;
+  if (a.verdict === "ambiguous" && state.turns === 1 && !state.clarified) {
+    state.clarified = true;
+    state.messages.push({
+      role: "tutor",
+      kind: "clarification",
+      text: CLARIFY,
+    });
+    return state;
+  }
+  if (
+    state.hints < hintBudget &&
+    (state.hintMode === "automatic" || hintRequested(text))
+  ) {
+    if (a.hintFailed) {
+      appendNotice(
+        state,
+        "Temporary fallback: Gemini could not generate guidance. Your assessment above is retained.",
+      );
+    } else if (!a.hint && !assessmentFailed) {
+      try {
+        a = await createHint(state, text, a);
+      } catch {
+        appendNotice(
+          state,
+          "Temporary fallback: Gemini could not generate guidance. Your assessment above is retained.",
+        );
+      }
+    }
+    recordHint(state, a.hint || fallback(state).hint, a.teachingFocus || a.gap);
+    return state;
+  }
+  if (state.hints < hintBudget) {
+    state.pendingHint = {
+      assessment: a,
+      message: text,
+      failed: assessmentFailed,
+    };
+    state.messages.push({
+      role: "tutor",
+      kind: "feedback",
+      text: assessmentFailed
+        ? "Your answer could not be evaluated. No correctness decision was made."
+        : "Your complete written trace is not yet demonstrated. Review the assessment below, then continue when ready.",
+    });
+  }
+  return state;
+}
+
 export async function submit(
   state,
   message,
@@ -232,52 +285,7 @@ export async function submit(
   if (a.verdict === "off_topic" || a.verdict === "injection")
     return redirectOrFinish(state);
 
-  if (a.gap !== "none") state.lastGap = a.gap;
-  if (state.turns === 3) return finish(state, false, a);
-
-  const hintBudget = state.clarified ? 1 : 2;
-  if (a.verdict === "ambiguous" && state.turns === 1 && !state.clarified) {
-    state.clarified = true;
-    state.messages.push({
-      role: "tutor",
-      kind: "clarification",
-      text: CLARIFY,
-    });
-  } else if (
-    state.hints < hintBudget &&
-    (state.hintMode === "automatic" || hintRequested(text))
-  ) {
-    if (a.hintFailed) {
-      appendNotice(
-        state,
-        "Temporary fallback: Gemini could not generate guidance. Your assessment above is retained.",
-      );
-    } else if (!a.hint && !assessmentFailed) {
-      try {
-        a = await createHint(state, text, a);
-      } catch {
-        appendNotice(
-          state,
-          "Temporary fallback: Gemini could not generate guidance. Your assessment above is retained.",
-        );
-      }
-    }
-    recordHint(state, a.hint || fallback(state).hint, a.teachingFocus || a.gap);
-  } else if (state.hints < hintBudget) {
-    state.pendingHint = {
-      assessment: a,
-      message: text,
-      failed: assessmentFailed,
-    };
-    state.messages.push({
-      role: "tutor",
-      kind: "feedback",
-      text: assessmentFailed
-        ? "Your answer could not be evaluated. No correctness decision was made."
-        : "Your complete written trace is not yet demonstrated. Review the assessment below, then continue when ready.",
-    });
-  }
-  return state;
+  return advanceTurnState(state, text, a, assessmentFailed);
 }
 
 export async function requestHint(state, writeHint = createHint) {
