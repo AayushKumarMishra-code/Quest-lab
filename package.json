@@ -1,0 +1,6 @@
+{
+  "name": "quest-lab", "version": "1.0.0", "private": true,
+  "description": "A concept-first, AI-powered Binary Search learning companion",
+  "type": "module", "engines": { "node": ">=22" },
+  "scripts": { "start": "node --env-file-if-exists=.env server/index.js", "dev": "node --watch --env-file-if-exists=.env server/index.js", "doctor": "node --env-file-if-exists=.env scripts/check-ai.js", "test": "node --test test/*.test.js", "test:live": "node --env-file-if-exists=.env test/live-provider.js" }
+}
