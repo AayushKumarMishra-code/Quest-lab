@@ -150,7 +150,7 @@ export function validateAssessment(a, allowEmptyHint = false) {
 export function settings() {
   return {
     provider: "gemini",
-    model: process.env.GEMINI_MODEL || "gemini-3.8-flash",
+    model: process.env.GEMINI_MODEL || "gemini-3.1-flash-lite",
   };
 }
 
@@ -203,7 +203,7 @@ async function generate(system, input, outputSchema, fetcher) {
   const signal =
     budgets.getStore() ||
     AbortSignal.timeout(
-      Math.max(1, Math.min(Number(process.env.AI_TIMEOUT_MS) || 12000, 12000)),
+      Math.max(1, Math.min(Number(process.env.AI_TIMEOUT_MS) || 20000, 20000)),
     );
   if (signal.aborted) throw providerError("provider_unavailable");
   if (!key) throw providerError("setup_required");

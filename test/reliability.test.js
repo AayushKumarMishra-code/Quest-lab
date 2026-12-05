@@ -106,6 +106,17 @@ test("concurrent health checks share a request and refresh after the cache expir
   assert.equal(calls, 2);
 });
 
+test("failed health checks are not cached across retries", async () => {
+  let calls = 0;
+  const check = cachedHealth(async () => ({
+    ready: ++calls > 1,
+    status: calls > 1 ? "ready" : "provider_unavailable",
+  }));
+  assert.equal((await check()).ready, false);
+  assert.equal((await check()).ready, true);
+  assert.equal(calls, 2);
+});
+
 test("all model requests in one assessment share a single deadline", async () => {
   process.env.GEMINI_API_KEY = "test-only";
   const signals = [];

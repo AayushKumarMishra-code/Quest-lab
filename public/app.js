@@ -24,7 +24,11 @@ let view = "home",
   lastActionsHtml = "",
   lastModalHtml = "";
 
-let health = { ready: false, status: "checking", model: "gemini-3.8-flash" };
+let health = {
+  ready: false,
+  status: "checking",
+  model: "gemini-3.1-flash-lite",
+};
 const active = () => !!run && !run.ended && run.turns > 0;
 
 function scheduleRecovery() {

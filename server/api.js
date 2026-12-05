@@ -32,7 +32,7 @@ export function cachedHealth(check, { now = Date.now, ttl = 30_000 } = {}) {
         .then(check)
         .then((value) => {
           result = value;
-          until = now() + ttl;
+          until = value?.ready ? now() + ttl : 0;
           return value;
         })
         .finally(() => {
@@ -88,7 +88,7 @@ export function createApi({
             429,
             "Too many connection checks. Try again shortly.",
           );
-        return sendJson(res, 200, await withAIBudget(checkHealth, 8000));
+        return sendJson(res, 200, await withAIBudget(checkHealth, 20_000));
       }
       id = sessionId(req);
       if (req.method === "GET") {
