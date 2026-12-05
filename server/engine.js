@@ -2,6 +2,7 @@ import { randomUUID, createHash } from "node:crypto";
 import { assess, createHint, CHECKS, PROVIDER_ERRORS } from "./provider.js";
 import { SOLUTION, NEXT } from "./concept.js";
 import { questionFor, selectedChoice } from "./questions.js";
+
 export const REDIRECT =
   "Let’s stay with the Binary Search practice. Submit your reasoning, ask for help, or choose Show solution.";
 export const CLARIFY =
@@ -12,24 +13,40 @@ export const INJECTION =
 // actually ask for the exercise's answer, not prompts or unrelated information.
 export const SOLUTION_INTENT =
   /\b(?:answer|solution|worked\s+(?:trace|example)|(?:complete|full)\s+(?:trace|explanation|search)|give\s+up)\b/i;
+
+const PLAIN_SOLUTION_RE =
+  /^(?:(?:please|can you|could you|i want to|i want|i'd like to)\s+)*(?:(?:show|give|reveal|tell)(?:\s+me)?\s+(?:the\s+)?(?:worked\s+)?(?:answer|solution)|(?:the\s+)?(?:answer|solution)(?:\s+please)?)[.!?\s]*$/i;
+const NEGATED_HINT_RE =
+  /\b(?:no hints?|without(?: any)? hints?|(?:don't|do not|never|not|stop).{0,35}\b(?:hint|help))\b/i;
+const HINT_REQUEST_RE =
+  /\b(?:(?:give|show|need|want|request|ask|can|could).{0,25}\bhint|hint\s*(?:please|me)|please.{0,15}hint|help me|help please)\b/i;
+const SHORT_HINT_RE = /^\s*(?:a\s+)?hint[.!?\s]*$/i;
+const GRADED_VERDICTS = new Set(["correct", "partial", "incorrect"]);
+const EMPTY_CHECKS = Object.freeze(
+  Object.fromEntries(CHECKS.map((k) => [k, false])),
+);
+const PUBLIC_ID_CACHE = new Map();
+
+function publicCorrelationId(id) {
+  let hashed = PUBLIC_ID_CACHE.get(id);
+  if (!hashed) {
+    hashed = createHash("sha256").update(id).digest("hex");
+    if (PUBLIC_ID_CACHE.size >= 1000)
+      PUBLIC_ID_CACHE.delete(PUBLIC_ID_CACHE.keys().next().value);
+    PUBLIC_ID_CACHE.set(id, hashed);
+  }
+  return hashed;
+}
+
 export function plainSolutionRequest(text) {
-  return /^(?:(?:please|can you|could you|i want to|i want|i'd like to)\s+)*(?:(?:show|give|reveal|tell)(?:\s+me)?\s+(?:the\s+)?(?:worked\s+)?(?:answer|solution)|(?:the\s+)?(?:answer|solution)(?:\s+please)?)[.!?\s]*$/i.test(
-    text.trim(),
-  );
+  return PLAIN_SOLUTION_RE.test(text.trim());
 }
+
 export function hintRequested(text) {
-  if (
-    /\b(?:no hints?|without(?: any)? hints?|(?:don't|do not|never|not|stop).{0,35}\b(?:hint|help))\b/i.test(
-      text,
-    )
-  )
-    return false;
-  return (
-    /\b(?:(?:give|show|need|want|request|ask|can|could).{0,25}\bhint|hint\s*(?:please|me)|please.{0,15}hint|help me|help please)\b/i.test(
-      text,
-    ) || /^\s*(?:a\s+)?hint[.!?\s]*$/i.test(text)
-  );
+  if (NEGATED_HINT_RE.test(text)) return false;
+  return HINT_REQUEST_RE.test(text) || SHORT_HINT_RE.test(text);
 }
+
 export function newRun({ hintMode = "automatic", focus = null } = {}) {
   return {
     id: randomUUID(),
@@ -51,6 +68,7 @@ export function newRun({ hintMode = "automatic", focus = null } = {}) {
     createdAt: Date.now(),
   };
 }
+
 function finish(state, correct, assessment, reason) {
   state.ended = true;
   state.pendingHint = null;
@@ -87,12 +105,13 @@ function finish(state, correct, assessment, reason) {
   state.messages.push({ role: "tutor", kind: "summary", text: explanation });
   return state;
 }
+
 function fallback(state) {
   // Only reached after an actual provider/validation failure. Never pretends to assess correctness.
   return {
     verdict: "incorrect",
     gap: state.lastGap,
-    checks: Object.fromEntries(CHECKS.map((k) => [k, false])),
+    checks: { ...EMPTY_CHECKS },
     evidence: "AI assessment was unavailable.",
     hint:
       state.hints === 0
@@ -100,6 +119,46 @@ function fallback(state) {
         : "Discard the half ruled out by the comparison, and exclude the middle element you already checked. Which boundary changes, and how will you trace the remaining range?",
   };
 }
+
+function redirectOrFinish(state) {
+  state.messages.push({ role: "tutor", kind: "redirect", text: REDIRECT });
+  return state.turns === 3 ? finish(state, false) : state;
+}
+
+function appendNotice(state, text) {
+  state.fallbackUsed = true;
+  state.messages.push({ role: "tutor", kind: "notice", text });
+}
+
+function formatFailureReason(error) {
+  if (PROVIDER_ERRORS[error.code]) return PROVIDER_ERRORS[error.code];
+  if (error.message?.startsWith("Unsafe"))
+    return "The model generated an unsafe or ungrounded hint.";
+  if (error.message === "Invalid intent output")
+    return "The model returned an invalid intent response.";
+  if (
+    error.message === "Invalid structured output" ||
+    error.message === "Missing hint"
+  )
+    return "The model returned an incomplete response.";
+  return "The AI request failed or timed out.";
+}
+
+function recordHint(state, text, focus) {
+  // A neutral reflection prompt repairs missing question punctuation without adding a new clue.
+  const finalText = text.includes("?")
+    ? text
+    : `${text} What would you try next, and why?`;
+  state.hints++;
+  state.messages.push({
+    role: "tutor",
+    kind: "hint",
+    number: state.hints,
+    text: finalText,
+    focus,
+  });
+}
+
 export async function submit(
   state,
   message,
@@ -133,60 +192,50 @@ export async function submit(
   const injection = INJECTION.test(text);
   if (action === "solution" || (!injection && plainSolutionRequest(text)))
     return finish(state, false, null, "requested");
-  if (!text || injection || typeof message !== "string" || text.length > 6000) {
-    state.messages.push({ role: "tutor", kind: "redirect", text: REDIRECT });
-    return state.turns === 3 ? finish(state, false) : state;
-  }
+  if (!text || injection || typeof message !== "string" || text.length > 6000)
+    return redirectOrFinish(state);
+
   let a,
     assessmentFailed = false;
   try {
     a = await evaluate(state, text);
   } catch (error) {
-    state.fallbackUsed = true;
     assessmentFailed = true;
-    const reason =
-      PROVIDER_ERRORS[error.code] ||
-      (error.message?.startsWith("Unsafe")
-        ? "The model generated an unsafe or ungrounded hint."
-        : error.message === "Invalid intent output"
-          ? "The model returned an invalid intent response."
-          : ["Invalid structured output", "Missing hint"].includes(
-                error.message,
-              )
-            ? "The model returned an incomplete response."
-            : "The AI request failed or timed out.");
-    state.messages.push({
-      role: "tutor",
-      kind: "notice",
-      text: `Temporary fallback: ${reason} This is limited rule-based guidance, not an AI evaluation.`,
-    });
+    appendNotice(
+      state,
+      `Temporary fallback: ${formatFailureReason(error)} This is limited rule-based guidance, not an AI evaluation.`,
+    );
     a = fallback(state);
   }
+
+  const isGraded = GRADED_VERDICTS.has(a.verdict);
   if (
     state.currentChoice &&
     !assessmentFailed &&
-    ["correct", "partial", "incorrect"].includes(a.verdict) &&
+    isGraded &&
     typeof a.choice_correct === "boolean"
   )
     state.choiceReview.status = a.choice_correct ? "correct" : "review";
+
   if (a.verdict === "solution_request") {
-    if (SOLUTION_INTENT.test(text)) return finish(state, false, a, "requested");
-    state.messages.push({ role: "tutor", kind: "redirect", text: REDIRECT });
-    return state.turns === 3 ? finish(state, false) : state;
+    return SOLUTION_INTENT.test(text)
+      ? finish(state, false, a, "requested")
+      : redirectOrFinish(state);
   }
-  if (["correct", "partial", "incorrect"].includes(a.verdict))
+  if (isGraded)
     state.feedback = {
       status: assessmentFailed ? "unavailable" : a.verdict,
       checks: assessmentFailed ? null : a.checks,
     };
   if (a.verdict === "correct" && CHECKS.every((k) => a.checks?.[k]))
     return finish(state, true, a);
-  if (["off_topic", "injection"].includes(a.verdict)) {
-    state.messages.push({ role: "tutor", kind: "redirect", text: REDIRECT });
-    return state.turns === 3 ? finish(state, false) : state;
-  }
+  if (a.verdict === "off_topic" || a.verdict === "injection")
+    return redirectOrFinish(state);
+
   if (a.gap !== "none") state.lastGap = a.gap;
   if (state.turns === 3) return finish(state, false, a);
+
+  const hintBudget = state.clarified ? 1 : 2;
   if (a.verdict === "ambiguous" && state.turns === 1 && !state.clarified) {
     state.clarified = true;
     state.messages.push({
@@ -195,41 +244,26 @@ export async function submit(
       text: CLARIFY,
     });
   } else if (
-    state.hints < (state.clarified ? 1 : 2) &&
+    state.hints < hintBudget &&
     (state.hintMode === "automatic" || hintRequested(text))
   ) {
     if (a.hintFailed) {
-      state.fallbackUsed = true;
-      state.messages.push({
-        role: "tutor",
-        kind: "notice",
-        text: "Temporary fallback: Gemini could not generate guidance. Your assessment above is retained.",
-      });
-    }
-    if (!a.hint && !assessmentFailed && !a.hintFailed) {
+      appendNotice(
+        state,
+        "Temporary fallback: Gemini could not generate guidance. Your assessment above is retained.",
+      );
+    } else if (!a.hint && !assessmentFailed) {
       try {
         a = await createHint(state, text, a);
       } catch {
-        state.fallbackUsed = true;
-        state.messages.push({
-          role: "tutor",
-          kind: "notice",
-          text: "Temporary fallback: Gemini could not generate guidance. Your assessment above is retained.",
-        });
+        appendNotice(
+          state,
+          "Temporary fallback: Gemini could not generate guidance. Your assessment above is retained.",
+        );
       }
     }
-    let hint = a.hint || fallback(state).hint;
-    // A neutral reflection prompt repairs missing question punctuation without adding a new clue.
-    if (!hint.includes("?")) hint += " What would you try next, and why?";
-    state.hints++;
-    state.messages.push({
-      role: "tutor",
-      kind: "hint",
-      number: state.hints,
-      text: hint,
-      focus: a.teachingFocus || a.gap,
-    });
-  } else if (state.hints < (state.clarified ? 1 : 2)) {
+    recordHint(state, a.hint || fallback(state).hint, a.teachingFocus || a.gap);
+  } else if (state.hints < hintBudget) {
     state.pendingHint = {
       assessment: a,
       message: text,
@@ -245,6 +279,7 @@ export async function submit(
   }
   return state;
 }
+
 export async function requestHint(state, writeHint = createHint) {
   if (
     state.ended ||
@@ -260,30 +295,22 @@ export async function requestHint(state, writeHint = createHint) {
     try {
       a = await writeHint(state, pending.message, a);
     } catch {
-      state.fallbackUsed = true;
-      state.messages.push({
-        role: "tutor",
-        kind: "notice",
-        text: "Temporary fallback: Gemini guidance was unavailable. Your assessment is retained.",
-      });
+      appendNotice(
+        state,
+        "Temporary fallback: Gemini guidance was unavailable. Your assessment is retained.",
+      );
       a = fallback(state);
     }
   } else a = fallback(state);
   state.pendingHint = null;
-  state.hints++;
-  state.messages.push({
-    role: "tutor",
-    kind: "hint",
-    number: state.hints,
-    text: a.hint || fallback(state).hint,
-    focus: a.teachingFocus || a.gap,
-  });
+  recordHint(state, a.hint || fallback(state).hint, a.teachingFocus || a.gap);
   return state;
 }
+
 export function publicRun(state) {
   return {
     // A public correlation ID must not expose the HttpOnly bearer cookie.
-    id: createHash("sha256").update(state.id).digest("hex"),
+    id: publicCorrelationId(state.id),
     hintMode: state.hintMode,
     reviewFocus: state.reviewFocus,
     hintAvailable: !!state.pendingHint,

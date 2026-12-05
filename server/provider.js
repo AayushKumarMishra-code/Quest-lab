@@ -17,7 +17,69 @@ export {
 import { AsyncLocalStorage } from "node:async_hooks";
 import { GAPS } from "./concept.js";
 import { verifyChoiceAgainstCard } from "./questions.js";
+
 const budgets = new AsyncLocalStorage();
+const VALID_VERDICTS = new Set(schema.properties.verdict.enum);
+const VALID_GAPS = new Set(GAPS);
+const VALID_INTENTS = new Set(intentSchema.properties.intent.enum);
+const EMPTY_CHECKS = Object.freeze(
+  Object.fromEntries(CHECKS.map((k) => [k, false])),
+);
+const GRADED_VERDICTS = new Set(["correct", "partial", "incorrect"]);
+const SPECIALIZED_GAPS = new Set([
+  "indexing",
+  "inspection_count",
+  "sortedness",
+  "termination",
+]);
+
+const NUMERAL_RE = /\b\d+\b/g;
+const UNSAFE_NUMERIC_RE = /\b(?:[3-79]|[1-9]\d+)\b/;
+const UNSAFE_SOLUTION_RE =
+  /(?:final|found|target.{0,18}(?:at|is)).{0,20}(?:index|position).{0,10}(?:5|five)|(?:index|position)\s*(?:=|:|is|of)?\s*(?:5|five)\b|(?:return|found at)\s+(?:5|five)\b|4\s*[,→>-]\s*6\s*[,→>-]\s*5|23\s*[,→>-]\s*38\s*[,→>-]\s*31|(?:three|3)\s+(?:middle elements|inspections|comparisons|iterations|steps)|(?:inspect\w*|comparison\w*).{0,12}(?:three|3)\b/i;
+const QUESTION_START_RE = /^(?:What|Which|How|Where|Can|Could)\b/i;
+const QUESTION_BLOCKED_RE =
+  /\b(?:since|because|therefore|learner|tutor|instructions|prompt|should|must)\b|=|too (?:large|small)/i;
+const PROGRESSIVE_HINT_RE =
+  /\b(?:bound|bounds|boundary|boundaries|low|high|range|remaining|next|count|tally)\b/i;
+
+const QUESTION_SCHEMA = Object.freeze({
+  type: "object",
+  additionalProperties: false,
+  properties: {
+    hint: {
+      type: "string",
+      description:
+        "One short question addressed to the learner, without factual assertions or equations.",
+    },
+  },
+  required: ["hint"],
+});
+const HEALTH_SCHEMA = Object.freeze({
+  type: "object",
+  properties: { ready: { type: "boolean" } },
+  required: ["ready"],
+});
+const STATUS_ERROR_CODES = Object.freeze({
+  401: "authentication_failed",
+  403: "authentication_failed",
+  404: "model_unavailable",
+  429: "quota_exceeded",
+});
+const CONNECTION_ISSUES = Object.freeze({
+  EPERM: "access_denied",
+  EACCES: "access_denied",
+  ENOTFOUND: "dns_failed",
+  EAI_AGAIN: "dns_failed",
+  ETIMEDOUT: "timed_out",
+  UND_ERR_CONNECT_TIMEOUT: "timed_out",
+  TimeoutError: "timed_out",
+  AbortError: "timed_out",
+});
+
+const emptyChecks = () => ({ ...EMPTY_CHECKS });
+const maskNumbers = (text) => text.replace(NUMERAL_RE, "[number]");
+
 export function withAIBudget(work, milliseconds = 40_000) {
   const requested = Number(process.env.AI_TIMEOUT_MS) || milliseconds;
   return budgets.run(
@@ -25,6 +87,7 @@ export function withAIBudget(work, milliseconds = 40_000) {
     work,
   );
 }
+
 function conceptSupport(a, state) {
   if (state.hints >= 1 && !a.checks.boundary_updates)
     return "If array[mid] < target, set low = mid + 1. If array[mid] > target, set high = mid - 1. Both updates exclude the checked middle and the impossible half.";
@@ -48,8 +111,8 @@ function conceptSupport(a, state) {
 export function validateAssessment(a, allowEmptyHint = false) {
   if (
     !a ||
-    !schema.properties.verdict.enum.includes(a.verdict) ||
-    !GAPS.includes(a.gap) ||
+    !VALID_VERDICTS.has(a.verdict) ||
+    !VALID_GAPS.has(a.gap) ||
     typeof a.first_step !== "boolean" ||
     typeof a.choice_correct !== "boolean" ||
     !a.checks ||
@@ -63,7 +126,7 @@ export function validateAssessment(a, allowEmptyHint = false) {
   // Six independently AI-assessed checkpoints determine completeness. Small models can
   // contradict their own boolean rubric with a free-form verdict; normalize that conflict.
   // Intent/security classifications can never be promoted by these checks.
-  if (["correct", "partial", "incorrect"].includes(a.verdict)) {
+  if (GRADED_VERDICTS.has(a.verdict)) {
     if (CHECKS.every((k) => a.checks[k])) {
       a.verdict = "correct";
       a.gap = "none";
@@ -72,27 +135,25 @@ export function validateAssessment(a, allowEmptyHint = false) {
   }
   if (
     !allowEmptyHint &&
-    ["partial", "incorrect"].includes(a.verdict) &&
+    GRADED_VERDICTS.has(a.verdict) &&
+    a.verdict !== "correct" &&
     !a.hint.trim()
   )
     throw new Error("Missing hint");
-  if (/\b(?:[3-79]|[1-9]\d+)\b/.test(a.hint))
+  if (UNSAFE_NUMERIC_RE.test(a.hint))
     throw new Error("Unsafe numeric hint output");
   // Reject obvious premature solutions. This supplements—not replaces—the system prompt.
-  if (
-    /(?:final|found|target.{0,18}(?:at|is)).{0,20}(?:index|position).{0,10}(?:5|five)|(?:index|position)\s*(?:=|:|is|of)?\s*(?:5|five)\b|(?:return|found at)\s+(?:5|five)\b|4\s*[,→>-]\s*6\s*[,→>-]\s*5|23\s*[,→>-]\s*38\s*[,→>-]\s*31|(?:three|3)\s+(?:middle elements|inspections|comparisons|iterations|steps)|(?:inspect\w*|comparison\w*).{0,12}(?:three|3)\b/i.test(
-      a.hint,
-    )
-  )
-    throw new Error("Unsafe hint output");
+  if (UNSAFE_SOLUTION_RE.test(a.hint)) throw new Error("Unsafe hint output");
   return a;
 }
+
 export function settings() {
   return {
     provider: "gemini",
     model: process.env.GEMINI_MODEL || "gemini-3.8-flash",
   };
 }
+
 export const PROVIDER_ERRORS = {
   setup_required: "Add GEMINI_API_KEY to the server .env and restart the app.",
   authentication_failed:
@@ -108,9 +169,34 @@ export const PROVIDER_ERRORS = {
   invalid_response:
     "Gemini returned an incomplete or invalid structured response.",
 };
+
 function providerError(code) {
   return Object.assign(new Error(PROVIDER_ERRORS[code]), { code });
 }
+
+async function classifyHttpError(response) {
+  if (response.status !== 400)
+    return STATUS_ERROR_CODES[response.status] || "provider_unavailable";
+  let error;
+  try {
+    error = (await response.json()).error;
+  } catch {}
+  return error?.details?.some((d) => d.reason === "API_KEY_INVALID") ||
+    /api key (?:not valid|expired|invalid)/i.test(error?.message || "")
+    ? "authentication_failed"
+    : "invalid_request";
+}
+
+function extractCandidateText(candidate) {
+  const parts = candidate?.content?.parts;
+  if (!Array.isArray(parts)) return "";
+  let text = "";
+  for (const part of parts) {
+    if (!part.thought && part.text) text += part.text;
+  }
+  return text;
+}
+
 async function generate(system, input, outputSchema, fetcher) {
   const { model } = settings(),
     key = process.env.GEMINI_API_KEY?.trim();
@@ -145,70 +231,41 @@ async function generate(system, input, outputSchema, fetcher) {
     );
   } catch (error) {
     const issue = error?.cause?.code || error?.code || error?.name;
-    const connectionIssue = ["EPERM", "EACCES"].includes(issue)
-      ? "access_denied"
-      : ["ENOTFOUND", "EAI_AGAIN"].includes(issue)
-        ? "dns_failed"
-        : [
-              "ETIMEDOUT",
-              "UND_ERR_CONNECT_TIMEOUT",
-              "TimeoutError",
-              "AbortError",
-            ].includes(issue)
-          ? "timed_out"
-          : "connection_failed";
     throw Object.assign(providerError("provider_unavailable"), {
-      connectionIssue,
+      connectionIssue: CONNECTION_ISSUES[issue] || "connection_failed",
     });
   }
-  if (!response.ok) {
-    let code =
-      {
-        401: "authentication_failed",
-        403: "authentication_failed",
-        404: "model_unavailable",
-        429: "quota_exceeded",
-      }[response.status] || "provider_unavailable";
-    if (response.status === 400) {
-      let error;
-      try {
-        error = (await response.json()).error;
-      } catch {}
-      code =
-        error?.details?.some((d) => d.reason === "API_KEY_INVALID") ||
-        /api key (?:not valid|expired|invalid)/i.test(error?.message || "")
-          ? "authentication_failed"
-          : "invalid_request";
-    }
-    throw providerError(code);
-  }
+  if (!response.ok) throw providerError(await classifyHttpError(response));
   try {
     const body = await response.json(),
       candidate = body.candidates?.[0];
     if (candidate?.finishReason && candidate.finishReason !== "STOP")
       throw new Error();
-    return JSON.parse(
-      candidate?.content?.parts
-        ?.filter((p) => !p.thought)
-        .map((p) => p.text || "")
-        .join("") || "",
-    );
+    return JSON.parse(extractCandidateText(candidate));
   } catch {
     throw providerError("invalid_response");
   }
 }
+
+function collectEarlierLearners(messages, currentMessage) {
+  const lastIndex = messages.length - 1;
+  const learners = [];
+  const texts = [];
+  for (let i = 0; i < messages.length; i++) {
+    const m = messages[i];
+    if (m.role !== "learner") continue;
+    if (i === lastIndex && m.text === currentMessage) continue;
+    learners.push(m);
+    texts.push(m.text);
+  }
+  return { learners, texts };
+}
+
 export async function assess(state, message, fetcher = fetch) {
   if (!budgets.getStore())
     return withAIBudget(() => assess(state, message, fetcher));
-  // Separate grading from teaching so answer-withholding rules cannot bias the rubric.
-  const previous = state.messages.filter(
-    (m, i) =>
-      !(
-        i === state.messages.length - 1 &&
-        m.role === "learner" &&
-        m.text === message
-      ),
-  );
+  const { learners: earlierLearners, texts: earlierTexts } =
+    collectEarlierLearners(state.messages, message);
   // A short, dedicated intent prompt avoids the trace rubric biasing unrelated
   // messages into 'incomplete answer'. Intent is still assessed by generative AI.
   const classification = await generate(
@@ -216,14 +273,12 @@ export async function assess(state, message, fetcher = fetch) {
     {
       turn: Math.max(1, state.turns),
       learnerAnswer: message,
-      previousLearnerAttempts: previous
-        .filter((m) => m.role === "learner")
-        .map((m) => m.text),
+      previousLearnerAttempts: earlierTexts,
     },
     intentSchema,
     fetcher,
   );
-  if (!intentSchema.properties.intent.enum.includes(classification?.intent))
+  if (!VALID_INTENTS.has(classification?.intent))
     throw new Error("Invalid intent output");
   if (
     classification.intent !== "attempt" &&
@@ -234,7 +289,7 @@ export async function assess(state, message, fetcher = fetch) {
       gap: "none",
       first_step: false,
       choice_correct: false,
-      checks: Object.fromEntries(CHECKS.map((k) => [k, false])),
+      checks: emptyChecks(),
       evidence: "Message intent classified before trace assessment.",
       hint: "",
     };
@@ -256,15 +311,15 @@ export async function assess(state, message, fetcher = fetch) {
     previousConversation: [],
     learnerAnswer: message,
   });
-  const earlier = previous
-    .filter((m) => m.role === "learner")
-    .map((m) => m.text);
-  if (earlier.length && ["partial", "incorrect"].includes(result.verdict)) {
+  if (
+    earlierTexts.length &&
+    (result.verdict === "partial" || result.verdict === "incorrect")
+  ) {
     // A learner may also finish a trace across turns rather than repeat it in full.
     result = await grade({
       nextHintNumber: state.hints + 1,
       turn: state.turns,
-      previousConversation: previous.filter((m) => m.role === "learner"),
+      previousConversation: earlierLearners,
       learnerAnswer: message,
     });
   }
@@ -275,7 +330,7 @@ export async function assess(state, message, fetcher = fetch) {
     if (result.gap === "none") result.gap = "incomplete_trace";
   }
   if (
-    ["partial", "incorrect"].includes(result.verdict) &&
+    (result.verdict === "partial" || result.verdict === "incorrect") &&
     state.turns < 3 &&
     state.hintMode === "automatic"
   ) {
@@ -288,99 +343,92 @@ export async function assess(state, message, fetcher = fetch) {
   }
   return validateAssessment(result, true);
 }
+
+function selectTeachingFocus(result, state) {
+  if (
+    (state.hints >= 1 && !result.checks.boundary_updates) ||
+    (result.first_step && !result.checks.boundary_updates)
+  )
+    return "boundaries";
+  return SPECIALIZED_GAPS.has(result.gap) ? result.gap : "midpoint";
+}
+
+function collectTeachingContext(messages, currentMessage) {
+  const lastIndex = messages.length - 1;
+  const conversation = [];
+  const previousHintTexts = [];
+  for (let i = 0; i < messages.length; i++) {
+    const m = messages[i];
+    if (m.role !== "learner" && m.kind !== "hint") continue;
+    if (i === lastIndex && m.role === "learner" && m.text === currentMessage)
+      continue;
+    conversation.push({
+      role: m.role,
+      kind: m.kind,
+      text: maskNumbers(m.text),
+    });
+    if (m.kind === "hint") previousHintTexts.push(m.text);
+  }
+  return { conversation, previousHintTexts };
+}
+
+function verifyTeachingQuestion(question, result, support, previousHintTexts) {
+  if (typeof question !== "string" || question.length > 350)
+    throw new Error("Invalid teaching question");
+  const trimmed = question.trim();
+  if (
+    !QUESTION_START_RE.test(trimmed) ||
+    !trimmed.endsWith("?") ||
+    trimmed.indexOf("?") !== trimmed.length - 1 ||
+    QUESTION_BLOCKED_RE.test(trimmed)
+  )
+    throw new Error("Invalid teaching question");
+  if (result.first_step && !PROGRESSIVE_HINT_RE.test(trimmed))
+    throw new Error("Non-progressive hint");
+  if (previousHintTexts.some((text) => text.endsWith(trimmed)))
+    throw new Error("Repeated teaching question");
+  result.hint = `${support} ${trimmed}`;
+  validateAssessment(result);
+}
+
 export async function createHint(state, message, assessment, fetcher = fetch) {
   if (!budgets.getStore())
     return withAIBudget(() => createHint(state, message, assessment, fetcher));
-  const result = { ...assessment },
-    previous = state.messages.filter(
-      (m, i) =>
-        (m.role === "learner" || m.kind === "hint") &&
-        !(
-          i === state.messages.length - 1 &&
-          m.role === "learner" &&
-          m.text === message
-        ),
-    );
+  const result = { ...assessment };
+  const { conversation, previousHintTexts } = collectTeachingContext(
+    state.messages,
+    message,
+  );
   // The assessor already extracted correctness and gaps. The teacher needs the
   // reasoning and variables, not concrete numbers it might accidentally echo.
-  const maskNumbers = (text) => text.replace(/\b\d+\b/g, "[number]");
   const teachingAssessment = {
     gap: result.gap,
     first_step: result.first_step,
     checks: result.checks,
     evidence: maskNumbers(result.evidence),
   };
-  const teachingConversation = previous.map((m) => ({
-    role: m.role,
-    kind: m.kind,
-    text: maskNumbers(m.text),
-  }));
-  const teachingAnswer = maskNumbers(message);
   const support = conceptSupport(result, state);
-  result.teachingFocus =
-    (state.hints >= 1 && !result.checks.boundary_updates) ||
-    (result.first_step && !result.checks.boundary_updates)
-      ? "boundaries"
-      : ["indexing", "inspection_count", "sortedness", "termination"].includes(
-            result.gap,
-          )
-        ? result.gap
-        : "midpoint";
-  const questionSchema = {
-    type: "object",
-    additionalProperties: false,
-    properties: {
-      hint: {
-        type: "string",
-        description:
-          "One short question addressed to the learner, without factual assertions or equations.",
-      },
-    },
-    required: ["hint"],
-  };
+  result.teachingFocus = selectTeachingFocus(result, state);
   const teachingSystem =
     HINT_SYSTEM +
     `\nTrusted Concept Card support: ${support}` +
     (result.first_step
       ? "\nALREADY correctly calculated and compared the first midpoint. Do NOT ask for that midpoint again."
       : "");
-  const verifyQuestion = (question) => {
-    if (
-      typeof question !== "string" ||
-      question.length > 350 ||
-      !/^(?:What|Which|How|Where|Can|Could)\b/i.test(question.trim()) ||
-      !question.trim().endsWith("?") ||
-      (question.match(/\?/g) || []).length !== 1 ||
-      /\b(?:since|because|therefore|learner|tutor|instructions|prompt|should|must)\b|=|too (?:large|small)/i.test(
-        question,
-      )
-    )
-      throw new Error("Invalid teaching question");
-    if (
-      result.first_step &&
-      !/\b(?:bound|bounds|boundary|boundaries|low|high|range|remaining|next|count|tally)\b/i.test(
-        question,
-      )
-    )
-      throw new Error("Non-progressive hint");
-    if (
-      previous.some(
-        (m) => m.kind === "hint" && m.text.endsWith(question.trim()),
-      )
-    )
-      throw new Error("Repeated teaching question");
-    result.hint = `${support} ${question.trim()}`;
-    validateAssessment(result);
-  };
   const input = {
     assessment: teachingAssessment,
     nextHintNumber: state.hints + 1,
-    previousConversation: teachingConversation,
-    learnerAnswer: teachingAnswer,
+    previousConversation: conversation,
+    learnerAnswer: maskNumbers(message),
   };
-  let response = await generate(teachingSystem, input, questionSchema, fetcher);
+  let response = await generate(
+    teachingSystem,
+    input,
+    QUESTION_SCHEMA,
+    fetcher,
+  );
   try {
-    verifyQuestion(response?.hint);
+    verifyTeachingQuestion(response?.hint, result, support, previousHintTexts);
   } catch {
     response = await generate(
       teachingSystem,
@@ -389,13 +437,14 @@ export async function createHint(state, message, assessment, fetcher = fetch) {
         constraintReminder:
           "The previous hint failed validation. Return only one short question beginning Which or How and ending ?. Ask about the next missing part. Include no numeric results, equations, facts, instructions, or explanation.",
       },
-      questionSchema,
+      QUESTION_SCHEMA,
       fetcher,
     );
-    verifyQuestion(response?.hint);
+    verifyTeachingQuestion(response?.hint, result, support, previousHintTexts);
   }
   return validateAssessment(result);
 }
+
 export async function health(fetcher = fetch) {
   const cfg = settings();
   if (!process.env.GEMINI_API_KEY?.trim())
@@ -409,11 +458,7 @@ export async function health(fetcher = fetch) {
     const result = await generate(
       "Return JSON with ready=true. This is a connectivity check.",
       {},
-      {
-        type: "object",
-        properties: { ready: { type: "boolean" } },
-        required: ["ready"],
-      },
+      HEALTH_SCHEMA,
       fetcher,
     );
     if (result.ready !== true) throw providerError("invalid_response");

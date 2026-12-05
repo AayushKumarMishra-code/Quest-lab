@@ -172,3 +172,79 @@ test("all browser modules are served and conditional requests have empty bodies"
     app.emit("close");
   }
 });
+
+test("resetting an existing session acquires once without a redundant pre-read", async () => {
+  const store = new MemoryStore();
+  let gets = 0;
+  let acquires = 0;
+  const origGet = store.get.bind(store);
+  const origAcquire = store.acquire.bind(store);
+  store.get = async (id) => {
+    gets++;
+    return origGet(id);
+  };
+  store.acquire = async (id) => {
+    acquires++;
+    return origAcquire(id);
+  };
+  const app = createApp({ store });
+  try {
+    const first = await new Promise((resolve) => {
+      const req = {
+        url: "/api/run",
+        method: "POST",
+        headers: { host: "localhost", "content-type": "application/json" },
+        body: {},
+        socket: {},
+      };
+      const res = {
+        headers: {},
+        setHeader(k, v) {
+          this.headers[k.toLowerCase()] = v;
+        },
+        writeHead(status, values) {
+          this.status = status;
+          Object.entries(values).forEach(([k, v]) => this.setHeader(k, v));
+        },
+        end(bytes) {
+          resolve({ status: this.status, headers: this.headers, body: bytes });
+        },
+      };
+      app.emit("request", req, res);
+    });
+    assert.equal(first.status, 201);
+    const cookie = first.headers["set-cookie"].split(";")[0];
+    const second = await new Promise((resolve) => {
+      const req = {
+        url: "/api/run",
+        method: "POST",
+        headers: {
+          host: "localhost",
+          "content-type": "application/json",
+          cookie,
+        },
+        body: {},
+        socket: {},
+      };
+      const res = {
+        headers: {},
+        setHeader(k, v) {
+          this.headers[k.toLowerCase()] = v;
+        },
+        writeHead(status, values) {
+          this.status = status;
+          Object.entries(values).forEach(([k, v]) => this.setHeader(k, v));
+        },
+        end(bytes) {
+          resolve({ status: this.status, headers: this.headers, body: bytes });
+        },
+      };
+      app.emit("request", req, res);
+    });
+    assert.equal(second.status, 201);
+    assert.equal(gets, 0);
+    assert.equal(acquires, 1);
+  } finally {
+    app.emit("close");
+  }
+});

@@ -11,6 +11,16 @@ import {
   setSessionCookie,
 } from "./http.js";
 
+const ALLOWED_METHODS = Object.freeze({
+  health: ["GET"],
+  run: ["GET", "POST"],
+  turn: ["POST"],
+  hint: ["POST"],
+});
+const VALID_HINT_MODES = new Set(["automatic", "on_request"]);
+const VALID_ACTIONS = new Set(["answer", "solution"]);
+const VALID_GAPS = new Set(GAPS);
+
 export function cachedHealth(check, { now = Date.now, ttl = 30_000 } = {}) {
   let result,
     until = 0,
@@ -31,6 +41,28 @@ export function cachedHealth(check, { now = Date.now, ttl = 30_000 } = {}) {
     return pending;
   };
 }
+
+async function acquireExisting(store, id) {
+  if (!id) return null;
+  try {
+    return await store.acquire(id);
+  } catch (error) {
+    if (error.status === 404) return null;
+    throw error;
+  }
+}
+
+function validateMutationBody(route, body) {
+  if (
+    !Number.isInteger(body.expectedTurn) ||
+    body.expectedTurn < 0 ||
+    body.expectedTurn > 3
+  )
+    throw httpError(400, "Invalid turn revision.");
+  if (route === "turn" && !VALID_ACTIONS.has(body.action || "answer"))
+    throw httpError(400, "Unknown action.");
+}
+
 export function createApi({
   store = new MemoryStore(),
   evaluate,
@@ -42,19 +74,14 @@ export function createApi({
     setSecurityHeaders(res);
     let lease, id;
     try {
-      if (!["run", "turn", "hint", "health"].includes(route))
-        return sendJson(res, 404, { error: "Not found." });
-      const allowed =
-        route === "health"
-          ? ["GET"]
-          : route === "run"
-            ? ["GET", "POST"]
-            : ["POST"];
+      const allowed = Object.hasOwn(ALLOWED_METHODS, route)
+        ? ALLOWED_METHODS[route]
+        : null;
+      if (!allowed) return sendJson(res, 404, { error: "Not found." });
       if (!allowed.includes(req.method)) {
         res.setHeader("Allow", allowed.join(", "));
         return sendJson(res, 405, { error: "Method not allowed." });
       }
-      id = sessionId(req);
       if (route === "health") {
         if (!(await store.limit("health", 120)))
           throw httpError(
@@ -63,6 +90,7 @@ export function createApi({
           );
         return sendJson(res, 200, await withAIBudget(checkHealth, 8000));
       }
+      id = sessionId(req);
       if (req.method === "GET") {
         if (!(await store.limit("reads", 600)))
           throw httpError(429, "Too many progress checks. Try again shortly.");
@@ -83,15 +111,13 @@ export function createApi({
       else if (id) limits.push({ key: `session:${id}`, maximum: 12 });
       if (!(await store.limitAll(limits)))
         throw httpError(429, "Too many requests. Try again shortly.");
+
       if (route === "run") {
-        if (
-          body.hintMode !== undefined &&
-          !["automatic", "on_request"].includes(body.hintMode)
-        )
+        if (body.hintMode !== undefined && !VALID_HINT_MODES.has(body.hintMode))
           throw httpError(400, "Invalid hint mode.");
-        if (body.focus != null && !GAPS.includes(body.focus))
+        if (body.focus != null && !VALID_GAPS.has(body.focus))
           throw httpError(400, "Invalid review focus.");
-        if (id && (await store.get(id))) lease = await store.acquire(id);
+        lease = await acquireExisting(store, id);
         const state = newRun({
           hintMode: body.hintMode || "automatic",
           focus: body.focus || null,
@@ -104,18 +130,9 @@ export function createApi({
         setSessionCookie(req, res, state.id);
         return sendJson(res, 201, publicRun(state));
       }
+
       if (!id) throw httpError(404, "Your run expired. Start a new run.");
-      if (
-        !Number.isInteger(body.expectedTurn) ||
-        body.expectedTurn < 0 ||
-        body.expectedTurn > 3
-      )
-        throw httpError(400, "Invalid turn revision.");
-      if (
-        route === "turn" &&
-        !["answer", "solution"].includes(body.action || "answer")
-      )
-        throw httpError(400, "Unknown action.");
+      validateMutationBody(route, body);
       lease = await store.acquire(id);
       const state = lease.state;
       if (

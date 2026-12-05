@@ -16,11 +16,12 @@ export class MemoryStore {
     this.lastSweep = now();
   }
   prune() {
-    this.lastSweep = this.now();
+    const current = this.now();
+    this.lastSweep = current;
     for (const [id, entry] of this.sessions)
-      if (entry.expiresAt <= this.now()) this.sessions.delete(id);
+      if (entry.expiresAt <= current) this.sessions.delete(id);
     for (const [key, entry] of this.rates)
-      if (entry.until <= this.now()) this.rates.delete(key);
+      if (entry.until <= current) this.rates.delete(key);
   }
   sweepIfDue() {
     if (this.now() - this.lastSweep >= 60_000) this.prune();
@@ -32,6 +33,16 @@ export class MemoryStore {
       return null;
     }
     return entry;
+  }
+  incrementLimit(key, maximum, windowMs = 60_000, current = this.now()) {
+    const existing = this.rates.get(key);
+    const entry =
+      existing && existing.until > current
+        ? existing
+        : { count: 0, until: current + windowMs };
+    entry.count++;
+    if (existing !== entry) this.rates.set(key, entry);
+    return entry.count <= maximum;
   }
   async create(state) {
     this.sweepIfDue();
@@ -51,15 +62,17 @@ export class MemoryStore {
   async acquire(id) {
     const entry = this.liveEntry(id);
     if (!entry) throw httpError(404, "Your run expired. Start a new run.");
-    if (entry.leaseUntil > this.now())
+    const current = this.now();
+    if (entry.leaseUntil > current)
       throw httpError(409, "A response is already being prepared.");
     entry.token = randomUUID();
-    entry.leaseUntil = this.now() + LEASE_MS;
+    entry.leaseUntil = current + LEASE_MS;
     return clone(entry);
   }
   async commit(id, token, state) {
     const entry = this.liveEntry(id);
-    if (!entry || entry.token !== token || entry.leaseUntil <= this.now())
+    const current = this.now();
+    if (!entry || entry.token !== token || entry.leaseUntil <= current)
       throw httpError(
         409,
         "This request expired. Refresh to recover your progress.",
@@ -68,7 +81,7 @@ export class MemoryStore {
       state: clone(state),
       token: null,
       leaseUntil: 0,
-      expiresAt: this.now() + SESSION_TTL_MS,
+      expiresAt: current + SESSION_TTL_MS,
     });
   }
   async release(id, token, remove = false) {
@@ -82,20 +95,16 @@ export class MemoryStore {
   }
   async limit(key, maximum, windowMs = 60_000) {
     this.sweepIfDue();
-    const current = this.rates.get(key);
-    const entry = (current?.until > this.now() ? current : null) || {
-      count: 0,
-      until: this.now() + windowMs,
-    };
-    entry.count++;
-    this.rates.set(key, entry);
-    return entry.count <= maximum;
+    return this.incrementLimit(key, maximum, windowMs);
   }
   async limitAll(limits) {
-    const outcomes = await Promise.all(
-      limits.map(({ key, maximum }) => this.limit(key, maximum)),
-    );
-    return outcomes.every(Boolean);
+    this.sweepIfDue();
+    const current = this.now();
+    let allowed = true;
+    for (const { key, maximum } of limits) {
+      if (!this.incrementLimit(key, maximum, 60_000, current)) allowed = false;
+    }
+    return allowed;
   }
 }
 
@@ -141,6 +150,20 @@ for i, key in ipairs(KEYS) do
 end
 return allowed`;
 
+function encodeEnvelope(state, expiresAt) {
+  return JSON.stringify({
+    state: JSON.stringify(state),
+    token: null,
+    leaseUntil: 0,
+    expiresAt,
+  });
+}
+
+function decodeEnvelope(raw) {
+  const entry = JSON.parse(raw);
+  return { ...entry, state: JSON.parse(entry.state) };
+}
+
 export class RedisStore {
   constructor({
     url = process.env.UPSTASH_REDIS_REST_URL,
@@ -185,16 +208,10 @@ export class RedisStore {
     return `quest:v2:session:${id}`;
   }
   async create(state) {
-    const entry = {
-      state: JSON.stringify(state),
-      token: null,
-      leaseUntil: 0,
-      expiresAt: this.now() + SESSION_TTL_MS,
-    };
     const result = await this.command(
       "SET",
       this.key(state.id),
-      JSON.stringify(entry),
+      encodeEnvelope(state, this.now() + SESSION_TTL_MS),
       "PX",
       SESSION_TTL_MS,
       "NX",
@@ -205,9 +222,7 @@ export class RedisStore {
   async get(id) {
     if (!id) return null;
     const raw = await this.command("GET", this.key(id));
-    if (!raw) return null;
-    const entry = JSON.parse(raw);
-    return { ...entry, state: JSON.parse(entry.state) };
+    return raw ? decodeEnvelope(raw) : null;
   }
   async acquire(id) {
     const [status, raw] = await this.command(
@@ -223,16 +238,10 @@ export class RedisStore {
       throw httpError(404, "Your run expired. Start a new run.");
     if (status !== 200)
       throw httpError(409, "A response is already being prepared.");
-    const entry = JSON.parse(raw);
-    return { ...entry, state: JSON.parse(entry.state) };
+    return decodeEnvelope(raw);
   }
   async commit(id, token, state) {
-    const entry = {
-      state: JSON.stringify(state),
-      token: null,
-      leaseUntil: 0,
-      expiresAt: this.now() + SESSION_TTL_MS,
-    };
+    const current = this.now();
     if (
       !(await this.command(
         "EVAL",
@@ -240,8 +249,8 @@ export class RedisStore {
         1,
         this.key(id),
         token,
-        this.now(),
-        JSON.stringify(entry),
+        current,
+        encodeEnvelope(state, current + SESSION_TTL_MS),
         SESSION_TTL_MS,
       ))
     )
