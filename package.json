@@ -1,6 +1,27 @@
 {
-  "name": "quest-lab", "version": "1.0.0", "private": true,
+  "name": "quest-lab",
+  "version": "1.0.0",
+  "private": true,
   "description": "A concept-first, AI-powered Binary Search learning companion",
-  "type": "module", "engines": { "node": ">=22" },
-  "scripts": { "start": "node --env-file-if-exists=.env server/index.js", "dev": "node --watch --env-file-if-exists=.env server/index.js", "doctor": "node --env-file-if-exists=.env scripts/check-ai.js", "test": "node --test test/*.test.js", "test:live": "node --env-file-if-exists=.env test/live-provider.js" }
+  "type": "module",
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "start": "node --env-file-if-exists=.env server/index.js",
+    "dev": "node --watch --env-file-if-exists=.env server/index.js",
+    "doctor": "node --env-file-if-exists=.env scripts/check-ai.js",
+    "test": "node --test test/*.test.js",
+    "test:live": "node --env-file-if-exists=.env test/live-provider.js",
+    "test:browser": "node --test test/browser/*.test.js",
+    "test:coverage": "node --experimental-test-coverage --test-coverage-exclude=\"test/**\" --test test/*.test.js",
+    "format": "prettier --write .",
+    "format:check": "prettier --check .",
+    "check": "npm run format:check && npm test && npm run test:browser"
+  },
+  "devDependencies": {
+    "axe-core": "4.11.1",
+    "playwright": "1.62.1",
+    "prettier": "3.9.10"
+  }
 }

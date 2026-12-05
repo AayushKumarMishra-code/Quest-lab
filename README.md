@@ -1,220 +1,141 @@
-# Quest Lab — Teach, Don’t Tell
+# Quest Lab
 
-An AI-powered Binary Search learning companion that guides learners toward understanding through Socratic questioning, progressive hints, and six-checkpoint semantic assessment rather than simply revealing answers. The supplied Binary Search Concept Card (`server/concept.js`) is the sole curriculum source.
+A concept-first Binary Search learning companion for **The AI Learning Companion — Teach, Don’t Tell**. Learners read the supplied Concept Card, explain the exact practice trace, receive Socratic hints, and finish with an evidence-based understanding label and one next step.
 
-> **Repository:** https://github.com/AayushKumarMishra-code/Quest-lab  
-> **150-Word Project Description:** See [docs/PROJECT_DESCRIPTION.md](docs/PROJECT_DESCRIPTION.md) (145 words)
+The existing course map, lesson, paired MCQ/written response, feedback, visual walkthrough, and reflection screens are retained. The default interaction now follows the PDF's **automatic hint** flow.
 
----
+## Run locally
 
-## Project Description
-
-Quest Lab turns the supplied Binary Search Concept Card into a visual learning journey. Learners enter through a focused course card, follow a bottom-up map, read short numbered explanations, and submit an MCQ with their own written trace.
-
-A server-side Gemini model classifies input, assesses six reasoning checkpoints, detects gaps, and generates contextual Socratic questions. Each answer opens a checkpoint review; requested hints add targeted guidance and block visuals. Closed-choice facts are verified against the card to prevent small-model mistakes.
-
-The server enforces three submissions, two progressive hints, one neutral clarification, secure solution reveal, and the prescribed understanding labels. A worked walkthrough explains actual calculations when reveal is permitted. Every run ends with one evidence-based next step and a clean restart.
-
-Anonymous temporary sessions, accessible forms, responsive design, labelled failure handling, and automated scenario tests support reliable judging without a paid API.
-
----
-
-## Technology Stack
-
-- **Frontend:** Vanilla HTML5, CSS3, and ES6+ JavaScript (`public/index.html`, `public/styles.css`, `public/app.js`) — zero build step, accessible forms, interactive box-elimination diagrams, and worked-solution replay.
-- **Backend:** Node.js 22+ built-in `node:http` server (`server/index.js`) with zero external npm runtime dependencies.
-- **Generative AI:** Google Gemini API (`generateContent` over HTTPS) using JSON Schema structured outputs (`responseMimeType: "application/json"`, `responseJsonSchema`). Default model: `gemini-3.8-flash` (configurable via `GEMINI_MODEL`, compatible with free-tier Google AI Studio projects).
-- **Testing:** Built-in Node test runner (`node --test test/*.test.js`) + live provider verification (`scripts/check-ai.js`, `test/live-provider.js`).
-
----
-
-## Setup Instructions
-
-Requires **Node.js 22+** and a Google AI Studio **Gemini API key**. No `npm install` or build step is required.
-
-1. **Clone and configure environment variables:**
-   ```sh
-   git clone https://github.com/AayushKumarMishra-code/Quest-lab.git
-   cd Quest-lab
-   cp .env.example .env
-   ```
-2. **Add your server-side API key** in `.env`:
-   ```env
-   PORT=3000
-   HOST=127.0.0.1
-   GEMINI_API_KEY=your_google_ai_studio_key_here
-   GEMINI_MODEL=gemini-3.8-flash
-   AI_TIMEOUT_MS=60000
-   ```
-   Keep `.env` private and uncommitted (excluded in `.gitignore`). Never place API keys in browser code.
-3. **Start the server:**
-   ```sh
-   npm run dev
-   # or
-   npm start
-   ```
-   On macOS, you can also double-click `Start-Quest-Lab.command`, which verifies Node.js 22+, `.env`, and `npm run doctor` before opening the browser.
-4. **Open the app:** Visit **http://127.0.0.1:3000/**. The header reports **Gemini connected** only after a real inference probe succeeds.
-5. **Run verification suites:**
-   ```sh
-   npm test          # 94 deterministic unit, engine, frontend, and HTTP tests
-   npm run doctor    # Real Gemini health and inference probe
-   npm run test:live # End-to-end live Gemini scenario tests
-   ```
-   *(Note: `npm test` uses controlled provider stubs; `doctor` and `test:live` require outbound HTTPS access to `generativelanguage.googleapis.com`.)*
-
----
-
-## Prescribed Interaction Flow
-
-Every run keeps the practice problem (`[3, 8, 12, 17, 23, 31, 38, 42, 56]`, target `31`) visible and strictly enforces server-owned limits:
-
-```text
-Turn 1 (Initial Attempt)
-  ├── Correct (all 6 checkpoints) ──────────────────────▶ Understanding Summary (Demonstrated Understanding)
-  ├── Ambiguous (Turn 1 only, missing referent) ────────▶ 1 Neutral Clarifying Question (0 hints; max 1 hint later)
-  ├── Off-topic / Empty / Prompt-injection ─────────────▶ Neutral Redirect (consumes turn, 0 hints)
-  ├── Show Solution (button or plain request) ──────────▶ Worked Solution + Summary (Getting Started)
-  └── Incorrect / Partial ──────────────────────────────▶ Checkpoint Review (Hint 1 available)
-         │
-Turn 2 (Learner Response)
-  ├── Correct ──────────────────────────────────────────▶ Understanding Summary (Demonstrated Understanding if 0 hints, else Developing)
-  ├── Off-topic / Empty / Injection ────────────────────▶ Neutral Redirect (consumes turn, 0 hints)
-  ├── Show Solution ────────────────────────────────────▶ Worked Solution + Summary (Getting Started)
-  └── Incorrect / Partial ──────────────────────────────▶ Checkpoint Review (next hint if budget remains)
-         │
-Turn 3 (Final Learner Turn)
-  ├── Correct ──────────────────────────────────────────▶ Understanding Summary (Demonstrated Understanding if 0 hints, else Developing)
-  └── Incorrect / Partial / Redirect / Show Solution ───▶ Reference Solution + Summary (Getting Started)
-```
-
-### Understanding Labels & Rules
-
-| Learner Written Performance | Understanding Label |
-| --- | --- |
-| Correct before receiving any hint | **Demonstrated Understanding** |
-| Correct after receiving one or more hints | **Developing** |
-| Requested or required the worked solution | **Getting Started** |
-
-- **Turn, Hint & Clarification Budgets:** Maximum **3 learner turns**, **2 progressive hints**, and **1 neutral clarification** per run. If clarification is used on Turn 1, at most **1 hint** is permitted during the run.
-- **No Fourth Turn:** Completed runs reject further submissions (`409 Conflict`) until **Start New Run** resets all counters, flags, context, and assessment state.
-- **Hint Timing (`on_request` default vs. `automatic`):** In the default UI (`hintMode: "on_request"`), submitting a partial or incorrect trace opens a 6-checkpoint review without displaying a hint immediately; clicking **Ask for a hint** reveals the counted hint, matching block diagram, and supplemental MCQ without consuming another answer turn. Explicit typed hint requests consume their submitted turn as usual. The PDF's original automatic hint timing remains available via `POST /api/run {"hintMode":"automatic"}` for scripted evaluation.
-- **MCQ + Written Pairing:** Selecting a supplemental MCQ and writing the trace share one server-owned submission (`POST /api/turn`). An MCQ alone without written reasoning is treated as an empty attempt and redirected; skipping or missing an MCQ never fails a complete written trace, while an incorrect MCQ informs the post-run next-step recommendation.
-
----
-
-## AI Integration & Prompt Structure
-
-All Gemini calls go through `server/provider.js` using `systemInstruction`, untrusted JSON user payloads, `temperature: 0`, and strict `responseJsonSchema` enforcement.
-
-1. **Intent Classification (`INTENT_SYSTEM` + `intentSchema`):**
-   - Classifies the submission into `attempt`, `ambiguous`, `off_topic`, `injection`, or `solution_request` **before** trace grading runs, preventing unrelated messages from being misgraded as partial Binary Search traces.
-2. **Independent MCQ Evaluation (`choiceSchema`):**
-   - When an MCQ option is selected, a separate AI request evaluates the choice independently of the written trace and cross-checks closed-choice card facts against `server/questions.js` so small-model flips cannot misstate Concept Card rules.
-3. **Concept-Grounded Trace Assessment (`SYSTEM` + `schema`):**
-   - Evaluates the learner's written explanation against six explicit boolean checkpoints: `initial_bounds`, `middle_indices`, `middle_values`, `boundary_updates`, `final_index`, and `inspection_count`, plus a separate `first_step` teaching signal.
-   - Configured with `ASSESS ONLY`: grading never generates hints directly, and `validateAssessment()` reconciles contradictions between boolean checkpoints and verdict while blocking premature numeric/answer leaks.
-   - Considers latest explicit learner corrections over earlier mistakes and never credits tutor-provided clues as learner evidence.
-4. **Socratic Hint Generation (`HINT_SYSTEM`):**
-   - Triggered only when a hint is actually disclosed. Receives the Concept Card rule retrieved for the assessed gap (`conceptSupport()`), masked numerals (preventing accidental numeric solution leaks), and `first_step` status.
-   - Constrained to a single learner-facing question (`<= 35` words in `HINT_SYSTEM`, checked `<= 350` chars, ending in `?`). Output is checked by `verifyQuestion()` and `validateAssessment()`; an unsafe or malformed hint receives one AI repair attempt before failing safely.
-
----
-
-## Key Technical Decisions
-
-- **Application-Owned State Machine:** Turn counts, hint budgets, clarification flags, understanding labels, and solution-reveal authorization live strictly in `server/engine.js`—model outputs cannot alter budgets or trigger a reveal on their own.
-- **Separated Prompt Pipeline:** Splitting intent detection, MCQ checking, rubric grading, and Socratic hint generation prevents answer-withholding rules from biasing checkpoint assessment and prevents off-topic text from entering the grading rubric.
-- **Server-Side API Key Proxy:** `GEMINI_API_KEY` stays strictly in server environment variables and headers (`x-goog-api-key`), never exposed in `/api/health`, `/api/run`, or frontend assets.
-- **Deterministic Guardrails Around AI:** Regex pre-filters catch known prompt-injection patterns (`INJECTION`) and validate genuine answer requests (`SOLUTION_INTENT`); numeric leak checks ensure hints never disclose `index 5`, `4 -> 6 -> 5`, or `3` inspections.
-- **Explicit Labelled Fallback:** If Gemini is unreachable, misconfigured, rate-limited, or returns invalid structured JSON, the UI displays a **Temporary fallback** notice, enforces all turn/hint budgets without fabricating correctness, and discloses fallback usage in the final summary.
-
----
-
-## Security & Privacy
-
-- **API Key Protection:** Keys are read from `.env` / environment variables on the server only; `public/` is served through an explicit static file allowlist (`/`, `/app.js`, `/styles.css`, `/favicon.svg`) so source files, prompts, tests, and `.env` cannot be fetched.
-- **Origin & Concurrency Protection:** `POST /api/*` routes enforce same-origin checks (`Sec-Fetch-Site` and `Origin`/`Host`), body size limits, `expectedTurn` / `expectedHints` revision checks, and per-session `busy` locks to prevent double-submission races.
-- **XSS & Execution Safety:** Learner and model outputs are escaped before DOM rendering; strict CSP headers (`default-src 'self'`) are set on all responses; no learner code is executed.
-- **Ephemeral Anonymous Sessions:** Sessions reside solely in backend memory (`HttpOnly`, `SameSite=Strict` cookie) with 1-hour inactivity cleanup and zero persistent student profiles, transcripts, or analytics.
-
----
-
-## Public Demonstration (Vercel or No-Cost Tunnel)
-
-### Option A — Deploy to Vercel
-This repository includes `vercel.json` and serverless endpoints (`api/health.js`, `api/run.js`, `api/turn.js`, `api/hint.js`) backed by `server/vercel.js`, which persists run state across serverless invocations inside AES-256-GCM encrypted `HttpOnly` cookies.
-
-1. Import `https://github.com/AayushKumarMishra-code/Quest-lab` into Vercel.
-2. Set Environment Variables in Vercel Project Settings:
-   - `GEMINI_API_KEY` = your Google AI Studio key (required)
-   - `GEMINI_MODEL` = `gemini-3.8-flash` (optional)
-   - `AI_TIMEOUT_MS` = `60000` (optional)
-   - `SESSION_SECRET` = random string for cookie encryption (optional; falls back to a server-side hash derived from `GEMINI_API_KEY`)
-3. Deploy and verify the public URL in a private browser window without logging in.
-
-### Option B — Local Server + Cloudflare Quick Tunnel
-To expose the stateful single-process Node backend without paid hosting while keeping `GEMINI_API_KEY` on the server:
+Requires Node.js 22 or newer. The application has no third-party runtime dependencies.
 
 ```sh
+cp .env.example .env
+# Edit .env and set GEMINI_API_KEY and a model available to your project.
 npm start
-cloudflared tunnel --url http://127.0.0.1:3000
 ```
 
-Keep both Node and `cloudflared` running during judging and verify the generated public URL in a private browser window without logging in. See [Cloudflare Quick Tunnels](https://developers.cloudflare.com/tunnel/get-started/quick-tunnels/).
+Open <http://127.0.0.1:3000>. `npm run dev` restarts the server when source changes. `npm run doctor` verifies an actual Gemini request. Never put a real key in a command you intend to share, browser code, or Git.
 
----
+Local progress uses bounded, single-process memory. It expires one hour after creation or the latest successful mutation, and is lost on restart. Local development needs no Redis account.
 
-## API Overview
+## Deploy to Vercel
 
-| Endpoint | Method | Purpose |
-| --- | --- | --- |
-| `/api/health` | `GET` | Gemini model configuration and real inference reachability (no credentials) |
-| `/api/run` | `POST` | Start or reset a run; accepts optional `focus` and `hintMode` (`on_request` or `automatic`) |
-| `/api/run` | `GET` | Restore authoritative run state, current MCQ, and pending lock status |
-| `/api/hint` | `POST` | Disclose guidance for the last graded attempt (`expectedTurn`, `expectedHints`) |
-| `/api/turn` | `POST` | Submit paired `{ message, choice, action, expectedTurn }` |
+Vercel functions share one authoritative session store. Full conversation cookies have been removed: the browser receives only an opaque random session ID. **Existing deployments need Redis configuration before deploying this revision.** Without it, the API returns an explicit setup error instead of silently using unsafe per-instance memory. Old full-state cookies expire naturally; users start a fresh run after this upgrade.
 
----
+1. Create an Upstash Redis database using an eligible free plan. Check the current plan and usage limits yourself; this project does not create accounts, purchase services, or enable paid usage.
+2. Copy the database's **REST URL** and **REST token** from its console. Use the standard token, not a read-only token; the app must update sessions atomically.
+3. Add these **server environment variables** in the Vercel project settings:
+   - `UPSTASH_REDIS_REST_URL`
+   - `UPSTASH_REDIS_REST_TOKEN`
+   - `GEMINI_API_KEY`
+   - `GEMINI_MODEL` (a model available on your eligible no-cost tier)
+   - `AI_TIMEOUT_MS=40000`
+4. Deploy this repository with the included `vercel.json`. No framework build is needed. Static assets are in `public`; API entry points are in `api`.
+5. Visit the live app, check the connection, and run every scenario in [the demo script](docs/DEMO_SCRIPT.md).
 
-## Repository Structure
+Only use no-cost services for the hackathon. Public repository access, event registration, original event-window commits, code freeze, and the final live URL require participant verification. The code cannot certify those conditions.
 
-```text
-quest-lab/
-├── api/                    # Vercel serverless function entrypoints (/api/*)
-├── public/                 # Static frontend (HTML, CSS, vanilla JS, SVG icon)
-├── server/
-│   ├── index.js            # Standalone HTTP server, CSP, session store, API routes
-│   ├── vercel.js           # Stateless AES-256-GCM cookie adapter for Vercel
-│   ├── engine.js           # Deterministic 3-turn tutoring state machine & guards
-│   ├── provider.js         # Gemini REST adapter, schemas, prompts, validation
-│   ├── concept.js          # Supplied Binary Search Concept Card & reference trace
-│   └── questions.js        # Card-grounded supplemental MCQs & verification
-├── scripts/
-│   └── check-ai.js         # Live Gemini diagnostic check (`npm run doctor`)
-├── test/                   # Unit, engine, HTTP, frontend, Vercel, and live Gemini tests
-├── docs/                   # PDF audit, demo script, validation log, submission checklist
-├── vercel.json             # Vercel static output, headers, and function configuration
-├── .env.example            # Environment variable template
-├── Start-Quest-Lab.command # macOS one-click setup & launch script
-└── package.json            # Scripts & Node >=22 engine requirement
+Redis REST protocol reference: <https://upstash.com/docs/redis/features/restapi>. Session records have an explicit one-hour TTL; leases and request counters also expire. Use a separate database per deployment/environment so preview traffic cannot interfere with production sessions or rate limits.
+
+## Tutoring flow
+
+- Exact array: `[3, 8, 12, 17, 23, 31, 38, 42, 56]`; target: `31`.
+- Maximum three submitted learner turns, including empty, off-topic, and injection-style inputs.
+- Correct trace: summary immediately. Equivalent prose or tables are accepted.
+- Partial or incorrect trace: automatic, counted hint on turns one and two.
+- At most one neutral clarification on turn one. If used, only one hint may follow.
+- Empty/off-topic/injection inputs receive a redirect with no hint.
+- A plain solution request or Show Solution ends the run immediately and consumes the turn.
+- Final unsuccessful turn reveals the exact reference solution and summary.
+- Labels: **Demonstrated Understanding**, **Developing**, **Getting Started**. No invented mastery percentages.
+- Exactly one next-step recommendation. Start New Run resets all assessment and conversation state.
+
+The API retains explicit `hintMode: "on_request"` for optional practice and regression tests. It is **not** the PDF judging mode and is not selected by the normal UI. In that optional mode, a hint disclosure control does not submit another answer; a typed hint request does consume a turn.
+
+## Architecture
+
+| Module                                     | Responsibility                                                            |
+| ------------------------------------------ | ------------------------------------------------------------------------- |
+| `public/app.js`                            | Interaction controller, keyboard/focus management and learning navigation |
+| `public/views.js` / `public/ui.js`         | Pure snapshot-based templates and escaped UI primitives                   |
+| `public/recovery.js`                       | Capped backoff for read-only recovery polling                             |
+| `public/client.js`                         | Bounded JSON requests; no automatic POST replay                           |
+| `public/styles.css`                        | Responsive layout, focus indicators, reduced-motion support               |
+| `server/api.js`                            | Shared local/serverless API, revisions, locks, rate limits, cached health |
+| `server/http.js`                           | Body limits, origin checks, security headers and opaque cookies           |
+| `server/store.js`                          | Memory development store and Redis production store with atomic leases    |
+| `server/engine.js`                         | Deterministic turn/hint/clarification budgets and final labels            |
+| `server/provider.js` / `server/prompts.js` | Provider orchestration separated from trusted prompts and schemas         |
+| `server/assets.js`                         | Allowlisted static assets, shared reads and conditional ETag responses    |
+| `server/concept.js`                        | Trusted Concept Card, reference trace and next-step recommendations       |
+| `server/questions.js`                      | Supplemental MCQs checked against the trusted answer key                  |
+| `server/index.js` / `server/vercel.js`     | Thin transport adapters over the same API                                 |
+
+### AI and prompt design
+
+1. A dedicated intent classifier distinguishes attempts from unrelated requests, injection attempts, clarification and solution requests.
+2. The grader checks six trace checkpoints against the trusted Concept Card. It assesses the latest answer first; an incomplete answer may also be assessed against earlier learner attempts. Tutor hints do not count as learner evidence.
+3. A separate generative request writes a short Socratic question grounded in the detected gap. Trusted conceptual support accompanies it. Numeric answer leaks, invalid questions, and repeated questions are rejected; one repair is permitted.
+4. The application controls the flow and summary labels. Structured output never grants the model authority to alter turn limits or execute code.
+
+The supplemental fixed MCQ uses the card's answer key; an unnecessary independent model request has been removed. Written reasoning and Socratic tutoring still use generative AI. Provider failures produce a clearly labelled limited fallback, never a fabricated successful assessment.
+
+All inference calls for a submitted turn share a **40-second budget**, rather than each starting a fresh 60-second timeout. Successful or failed health results are cached for 30 seconds per process, and concurrent checks share one request. Generated output is bounded to 2,048 tokens.
+
+### Security and reliability
+
+- Keys and Redis credentials remain server-side. No accounts, student profiles, analytics, or arbitrary code execution.
+- Learner text is escaped before rendering. CSP disallows inline scripts; anti-framing, MIME, referrer, and permissions headers are set.
+- JSON bodies are bounded to 32,000 bytes, including Vercel-preparsed bodies. The supported written answer is 6,000 characters; unsupported inputs still consume a turn but are not sent to AI.
+- Same-origin browser writes, strict HttpOnly cookies, UUID validation, and static asset allowlisting.
+- Server-authoritative revisions reject duplicate submissions. Redis leases serialize concurrent changes; unique lease tokens prevent a late worker from overwriting newer progress.
+- Global fixed-window ceilings per minute: 120 writes, 30 new runs, 120 health checks. Each session permits 12 mutation attempts per minute. Progress reads have a global ceiling of 600 per minute. Related write budgets use one atomic Redis command. These are demo safeguards, not a substitute for host-level DDoS protection or provider budgets.
+- Failed submissions recover with GET before allowing another attempt. Uncommitted drafts are preserved. Pending operations are polled; lost workers recover when the lease expires.
+- Redis state is serialized inside its Lua-managed envelope to preserve empty arrays correctly.
+
+### Accessibility
+
+Semantic headings, labelled fields and radio groups, a skip link, visible focus styles, status announcements, keyboard submission, modal focus trapping, inert background content, and reduced-motion CSS are included. Rerenders restore focused controls and textarea selection; modal rechecks retain focus. Secondary text has been darkened and key small controls have 44px minimum targets.
+
+Automated axe and responsive-browser tests are provided. They do not replace manual screen-reader, zoom, and device testing. See [validation status](docs/VALIDATION.md) for what was actually executed.
+
+## Development checks
+
+```sh
+npm ci
+npx playwright install chromium
+npm test
+npm run test:coverage
+npm run test:browser
+npm run format:check
+# All formatting, unit/integration, and browser checks:
+npm run check
+# Uses your real provider account and consumes quota:
+npm run test:live
 ```
 
----
+`npm run format` formats maintained files. CI installs Chromium and runs the checks; its live Gemini test is deliberately not automatic to avoid requiring a secret or consuming quota on pull requests.
 
-## Known Limitations
+Unit/adapter tests cover the PDF branches, injection defenses, provider validation and failures, stale revisions, concurrent requests, session expiry, lease fencing, rate limiting, Unicode request parsing, health caching, and client failure handling. Browser tests use a deterministic test-only evaluator while exercising the real UI and backend; they do not prove real-model correctness. `test:live` separately checks real Gemini scenarios.
 
-- **Single-process ephemeral storage:** Sessions live in process memory and reset on server restart; suitable for single-instance demos, not multi-node horizontal scaling.
-- **Model & quota dependency:** Grading accuracy, semantic nuance, and response latency depend on the configured Gemini model and Google AI Studio free-tier rate limits.
-- **Scope:** English-only interface grounded strictly in the supplied Binary Search Concept Card. The optional stretch features for sandboxed learner code execution and multilingual tutoring are intentionally omitted; visual explanations and written reasoning assessment are implemented.
-- **Tunnel persistence:** Quick Tunnel URLs are ephemeral and change if restarted.
+## Known limitations
 
----
+- AI interpretation can vary; deterministic mocked tests do not establish live accuracy.
+- Redis integration requires deployment credentials and live verification. Local memory must not be used to scale across processes.
+- Rate limits deliberately favor a small demo and can temporarily reject legitimate bursts.
+- Progress is anonymous and temporary. Users should not enter personal/sensitive data; written answers are sent to Google for assessment.
+- Optional code execution and multilingual tutoring are not implemented; the PDF identifies them as stretch features.
+- Public deployment, actual provider availability/free-tier eligibility, accessibility with assistive technology, and hackathon eligibility must be verified before submission. No score or judge outcome is guaranteed.
 
-## Additional Documentation
+## Second-pass code quality and efficiency review
 
-- [docs/REQUIREMENTS.md](docs/REQUIREMENTS.md) — Line-by-line audit against all 13 pages of the challenge PDF
-- [docs/VALIDATION.md](docs/VALIDATION.md) — Test coverage, fallback checks, and live verification notes
-- [docs/PROJECT_DESCRIPTION.md](docs/PROJECT_DESCRIPTION.md) — 145-word submission summary
-- [docs/DEMO_SCRIPT.md](docs/DEMO_SCRIPT.md) — 3-minute live pitch and Q&A guide
-- [docs/SUBMISSION_CHECKLIST.md](docs/SUBMISSION_CHECKLIST.md) — Pre-freeze verification checklist
+- Pure view templates receive a state snapshot; they do not access the DOM, fetch data, start timers, or mutate learning state. Network handling, recovery timing and UI primitives are separate modules.
+- Provider prompts and JSON schemas are separated from request orchestration and runtime validation. Grading semantics and the PDF flow remain unchanged.
+- Background connection checks update only the connection control unless its dialog is open. They no longer replace a lesson's DOM or discard its disclosure/scroll/focus state.
+- Recovery polling backs off through 1, 2, 4 and then 5-second intervals, reducing repeated Redis reads during slow inference. Answer submissions are never automatically replayed.
+- Local static assets share in-flight reads, remain cached while file metadata is unchanged, and support ETags/304 responses. Source edits invalidate the cache. The allowlist includes every frontend module and continues to deny server-source paths.
+- Memory session reads and rate checks use direct lookups; bounded cleanup runs periodically instead of rescanning all sessions several times per request.
+- Production global/session write limits are evaluated atomically in one Redis request rather than two sequential network requests.
+- Teaching requests omit duplicate current answers and unrelated UI/MCQ metadata. Prior learner reasoning and previous hints remain available.
+
+Operation-count regressions are tested directly. These changes do not constitute a measured live latency benchmark or a guarantee of an external evaluation score.

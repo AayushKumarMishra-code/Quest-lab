@@ -1,2 +1,2 @@
-import { createVercelHandler } from '../server/vercel.js';
-export default createVercelHandler('turn');
+import { createVercelHandler } from "../server/vercel.js";
+export default createVercelHandler("turn");

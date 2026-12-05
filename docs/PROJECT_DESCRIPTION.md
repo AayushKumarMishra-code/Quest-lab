@@ -1,9 +1,1 @@
-# Quest Lab
-
-Quest Lab turns the supplied Binary Search Concept Card into a visual learning journey. Learners enter through a focused course card, follow a bottom-up map, read short numbered explanations, and submit an MCQ with their own written trace.
-
-A server-side Gemini model classifies input, assesses six reasoning checkpoints, detects gaps, and generates contextual Socratic questions. Each answer opens a checkpoint review; requested hints add targeted guidance and block visuals. Closed-choice facts are verified against the card to prevent small-model mistakes.
-
-The server enforces three submissions, two progressive hints, one neutral clarification, secure solution reveal, and the prescribed understanding labels. A worked walkthrough explains actual calculations when reveal is permitted. Every run ends with one evidence-based next step and a clean restart.
-
-Anonymous temporary sessions, accessible forms, responsive design, labelled failure handling and automated scenario tests support reliable judging without a paid API.
+Quest Lab is an AI learning companion that teaches Binary Search through a visual Concept Card, written reasoning, and progressive Socratic hints. Gemini identifies intent, evaluates six trace checkpoints, and generates questions grounded in the supplied learning material. Application logic enforces three turns, two hints, one neutral clarification, and the required solution-reveal rules. Each run ends with an evidence-based understanding label and one personalised next step. The interface includes a course map, accessible form controls, adaptive visuals, and a worked-trace replay. Keys remain server-side; shared sessions use opaque cookies and atomic updates to reject replay and concurrent submissions. Automated tests cover tutoring branches, security guards, provider failures, session recovery, and browser accessibility scenarios. A clearly labelled fallback handles temporary AI failures without claiming successful assessment.
