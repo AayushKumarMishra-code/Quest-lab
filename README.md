@@ -140,9 +140,21 @@ All Gemini calls go through `server/provider.js` using `systemInstruction`, untr
 
 ---
 
-## Public Demonstration (No-Cost Tunnel)
+## Public Demonstration (Vercel or No-Cost Tunnel)
 
-To expose a public demo URL without paid hosting while keeping `GEMINI_API_KEY` on the server:
+### Option A — Deploy to Vercel
+This repository includes `vercel.json` and serverless endpoints (`api/health.js`, `api/run.js`, `api/turn.js`, `api/hint.js`) backed by `server/vercel.js`, which persists run state across serverless invocations inside AES-256-GCM encrypted `HttpOnly` cookies.
+
+1. Import `https://github.com/AayushKumarMishra-code/Quest-lab` into Vercel.
+2. Set Environment Variables in Vercel Project Settings:
+   - `GEMINI_API_KEY` = your Google AI Studio key (required)
+   - `GEMINI_MODEL` = `gemini-3.8-flash` (optional)
+   - `AI_TIMEOUT_MS` = `60000` (optional)
+   - `SESSION_SECRET` = random string for cookie encryption (optional; falls back to a server-side hash derived from `GEMINI_API_KEY`)
+3. Deploy and verify the public URL in a private browser window without logging in.
+
+### Option B — Local Server + Cloudflare Quick Tunnel
+To expose the stateful single-process Node backend without paid hosting while keeping `GEMINI_API_KEY` on the server:
 
 ```sh
 npm start
@@ -169,17 +181,20 @@ Keep both Node and `cloudflared` running during judging and verify the generated
 
 ```text
 quest-lab/
+├── api/                    # Vercel serverless function entrypoints (/api/*)
 ├── public/                 # Static frontend (HTML, CSS, vanilla JS, SVG icon)
 ├── server/
-│   ├── index.js            # HTTP server, CSP, session store, API routes
+│   ├── index.js            # Standalone HTTP server, CSP, session store, API routes
+│   ├── vercel.js           # Stateless AES-256-GCM cookie adapter for Vercel
 │   ├── engine.js           # Deterministic 3-turn tutoring state machine & guards
 │   ├── provider.js         # Gemini REST adapter, schemas, prompts, validation
 │   ├── concept.js          # Supplied Binary Search Concept Card & reference trace
 │   └── questions.js        # Card-grounded supplemental MCQs & verification
 ├── scripts/
 │   └── check-ai.js         # Live Gemini diagnostic check (`npm run doctor`)
-├── test/                   # Unit, engine, HTTP, frontend, and live Gemini tests
+├── test/                   # Unit, engine, HTTP, frontend, Vercel, and live Gemini tests
 ├── docs/                   # PDF audit, demo script, validation log, submission checklist
+├── vercel.json             # Vercel static output, headers, and function configuration
 ├── .env.example            # Environment variable template
 ├── Start-Quest-Lab.command # macOS one-click setup & launch script
 └── package.json            # Scripts & Node >=22 engine requirement
